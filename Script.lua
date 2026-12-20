@@ -1,16 +1,17 @@
 -- =====================================================================
--- NEXUS // HUB — МОДУЛЬНАЯ ВЕРСИЯ (БЕЗ ОСТАНОВОК, С ПОИСКОМ БЛИЖАЙШЕЙ)
+-- NEXUS // HUB — ПОЛНАЯ МОДУЛЬНАЯ СБОРКА
 -- Оглавление модулей:
---   [МОДУЛЬ 1]  Сервисы, очистка старого UI и конфигурация темы
---   [МОДУЛЬ 2]  Данные 14 миров и глобальное состояние
---   [МОДУЛЬ 3]  Утилиты (тикеты, пороги, центры объектов, телепорт)
---   [МОДУЛЬ 4]  Защита и оптимизация (Anti-AFK, Anti-Knockback, FPS Boost)
---   [МОДУЛЬ 5]  Навигация и отрисовка пути (Pathfinding + визуализация)
---   [МОДУЛЬ 6]  Сбор тикетов — Умная Lookahead-цепочка (T1 -> T2)
---   [МОДУЛЬ 7]  Логика крутилок — Без остановок + поиск ближайшей свободной
---   [МОДУЛЬ 8]  Авто-экипировка, способности, Rebirth и переход по эрам
---   [МОДУЛЬ 9]  Главные циклы фарма (World Farm, Mega Farm, Tix Farm)
---   [МОДУЛЬ 10] Интерфейс (GUI, вкладки, тумблеры, перетаскивание)
+--   [МОДУЛЬ 1]    Сервисы, очистка старого UI и конфигурация темы
+--   [МОДУЛЬ 2]    Данные 14 миров и глобальное состояние
+--   [МОДУЛЬ 3]    Утилиты (тикеты, пороги, центры объектов, телепорт)
+--   [МОДУЛЬ 4]    Защита и оптимизация (Anti-AFK, Anti-Knockback, NoClip, FPS Boost)
+--   [МОДУЛЬ 5]    Навигация и отрисовка пути (Pathfinding + визуализация)
+--   [МОДУЛЬ 6]    Сбор тикетов — Умная Lookahead-цепочка (T1 -> T2) + скорость
+--   [МОДУЛЬ 7]    Логика крутилок (занятость, поиск, проход)
+--   [МОДУЛЬ 8]    Авто-экипировка, способности, Rebirth и переход по эрам
+--   [МОДУЛЬ 9]    Главные циклы фарма (World Farm, Mega Farm, Tix Farm)
+--   [МОДУЛЬ 10]   Интерфейс (GUI, вкладки, тумблеры, перетаскивание)
+--   [МОДУЛЬ 10.1] Определение устройства (ПК / Телефон) и мобильный тоггл
 -- =====================================================================
 
 
@@ -93,6 +94,13 @@ local farmSessionId = 0
 local exclusiveToggleSetters = {}
 local tixShowPathEnabled = false
 
+-- Настройки скорости при сборе тикетов ("Стандарт" / Ползунок / Ручной ввод)
+local TIX_SPEED_MIN_SLIDER = 16
+local TIX_SPEED_MAX_SLIDER = 100
+local tixCustomWalkSpeed = nil -- nil означает режим "Стандарт"
+local tixSpeedActive = false
+local capturedDefaultWalkSpeed = 16
+
 -- Настройки Mega Auto Farm и авто-пополнения тикетов
 local megaWalkMode = false
 local megaShowPath = false
@@ -111,6 +119,8 @@ local autoArmourAbilityEnabled = false
 local autoRebirthEnabled = false
 local antiAfkEnabled = false
 local antiKnockbackEnabled = false
+local noclipEnabled = false
+local noclipSavedCollide = {}
 
 -- Кэш проверок и надетой экипировки
 local lastEquipProgressSig = { BestWeapon = "", BestArmour = "" }
@@ -118,6 +128,11 @@ local lastEquipCheckTime = { BestWeapon = 0, BestArmour = 0 }
 local lastEquippedCache = { Weapon = nil, Armour = nil }
 local lastRebirthSig = ""
 local lastRebirthCheckTime = 0
+
+-- Состояние окна
+local isMinimized = false
+local savedHeight = 275
+local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
 -- Индивидуальные настройки миров
 local worldSettings = {}
@@ -215,7 +230,7 @@ end
 
 
 -- =====================================================================
--- [МОДУЛЬ 4] ЗАЩИТА И ОПТИМИЗАЦИЯ (ANTI-AFK, ANTI-KB, FPS BOOST)
+-- [МОДУЛЬ 4] ЗАЩИТА И ОПТИМИЗАЦИЯ (ANTI-AFK, ANTI-KB, NOCLIP, FPS BOOST)
 -- =====================================================================
 local antiAfkConnection = player.Idled:Connect(function()
 	if antiAfkEnabled and screenGui and screenGui.Parent then
@@ -251,6 +266,32 @@ local antiKbConnection = RunService.Heartbeat:Connect(function()
 	if horizSpeed > maxAllowedSpeed then
 		local ratio = maxAllowedSpeed / horizSpeed
 		rootPart.AssemblyLinearVelocity = Vector3.new(vel.X * ratio, vel.Y, vel.Z * ratio)
+	end
+end)
+
+local function restoreCharacterCollide()
+	for part, wasCollidable in pairs(noclipSavedCollide) do
+		if part and part.Parent and part:IsA("BasePart") then
+			part.CanCollide = wasCollidable
+		end
+	end
+	table.clear(noclipSavedCollide)
+end
+
+local noclipConnection = RunService.Stepped:Connect(function()
+	if not noclipEnabled or not screenGui or not screenGui.Parent then return end
+	local character = player.Character
+	if not character then return end
+
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if noclipSavedCollide[part] == nil then
+				noclipSavedCollide[part] = part.CanCollide
+			end
+			if part.CanCollide then
+				part.CanCollide = false
+			end
+		end
 	end
 end)
 
@@ -546,7 +587,7 @@ end
 
 
 -- =====================================================================
--- [МОДУЛЬ 6] СБОР ТИКЕТОВ — УМНАЯ LOOKAHEAD-ЦЕПОЧКА (T1 -> T2)
+-- [МОДУЛЬ 6] СБОР ТИКЕТОВ — УМНАЯ LOOKAHEAD-ЦЕПОЧКА (T1 -> T2) + СКОРОСТЬ
 -- =====================================================================
 local CHAIN_REACH_RADIUS = 3.2
 local CHAIN_WAYPOINT_RADIUS = 2.8
@@ -554,6 +595,45 @@ local TIX_CLUSTER_RADIUS = 18
 local TIX_CLUSTER_BONUS_PER_ITEM = 6.0
 local TIX_FAR_PENALTY_WEIGHT = 1.45
 local MAX_STALE_NEXT_DIST = 32
+
+local function captureBaseWalkSpeed(humanoid)
+	if not humanoid then return end
+	if not tixSpeedActive and humanoid.WalkSpeed > 0 then
+		capturedDefaultWalkSpeed = humanoid.WalkSpeed
+	end
+end
+
+local function applyTixWalkSpeed(humanoid)
+	if not humanoid then return end
+	if tixCustomWalkSpeed == nil then
+		if tixSpeedActive then
+			pcall(function()
+				humanoid.WalkSpeed = capturedDefaultWalkSpeed
+			end)
+			tixSpeedActive = false
+		end
+		return
+	end
+
+	local targetSpd = math.clamp(tonumber(tixCustomWalkSpeed) or capturedDefaultWalkSpeed, 1, 500)
+	tixSpeedActive = true
+	if math.abs(humanoid.WalkSpeed - targetSpd) > 0.1 then
+		pcall(function()
+			humanoid.WalkSpeed = targetSpd
+		end)
+	end
+end
+
+local function restoreDefaultWalkSpeed()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and tixSpeedActive then
+		pcall(function()
+			hum.WalkSpeed = capturedDefaultWalkSpeed
+		end)
+	end
+	tixSpeedActive = false
+end
 
 local function isValidTixItem(item, skipTable)
 	if not item or not item.Parent or item.Name ~= "TixPickup" then
@@ -669,6 +749,17 @@ local function runContinuousTixChain(expectedTaskName, currentSession, skipTable
 			continue
 		end
 
+		captureBaseWalkSpeed(humanoid)
+		if expectedTaskName == "AutoCollectTix" then
+			applyTixWalkSpeed(humanoid)
+		end
+
+		local speedFactor = (expectedTaskName == "AutoCollectTix" and tixCustomWalkSpeed ~= nil)
+			and math.clamp(tixCustomWalkSpeed / math.max(1, capturedDefaultWalkSpeed), 1, 10)
+			or 1
+		local reachRadius = CHAIN_REACH_RADIUS * math.sqrt(speedFactor)
+		local wpRadius = CHAIN_WAYPOINT_RADIUS * math.sqrt(speedFactor)
+
 		local currentGoal = nil
 		local plannedFollowUp = nil
 
@@ -769,6 +860,10 @@ local function runContinuousTixChain(expectedTaskName, currentSession, skipTable
 				break
 			end
 
+			if expectedTaskName == "AutoCollectTix" then
+				applyTixWalkSpeed(humanoid)
+			end
+
 			local targetCF = getTargetCenter(currentGoal.target.instance)
 			if not targetCF or not currentGoal.target.instance.Parent then
 				reachedT1 = true
@@ -776,14 +871,14 @@ local function runContinuousTixChain(expectedTaskName, currentSession, skipTable
 			end
 
 			local liveTargetPos = targetCF.Position
-			if (liveTargetPos - rootPart.Position).Magnitude <= CHAIN_REACH_RADIUS then
+			if (liveTargetPos - rootPart.Position).Magnitude <= reachRadius then
 				reachedT1 = true
 				break
 			end
 
 			for i = wpIdx, #waypoints do
 				local d = Vector2.new(waypoints[i].Position.X - rootPart.Position.X, waypoints[i].Position.Z - rootPart.Position.Z).Magnitude
-				if d <= CHAIN_WAYPOINT_RADIUS and i < #waypoints then
+				if d <= wpRadius and i < #waypoints then
 					wpIdx = i + 1
 				end
 			end
@@ -794,7 +889,7 @@ local function runContinuousTixChain(expectedTaskName, currentSession, skipTable
 			end
 
 			local nextWpDist = Vector2.new(nextWp.X - rootPart.Position.X, nextWp.Z - rootPart.Position.Z).Magnitude
-			if nextWpDist <= CHAIN_WAYPOINT_RADIUS and wpIdx < #waypoints then
+			if nextWpDist <= wpRadius and wpIdx < #waypoints then
 				wpIdx += 1
 				nextWp = waypoints[wpIdx].Position
 			end
@@ -834,6 +929,9 @@ local function runContinuousTixChain(expectedTaskName, currentSession, skipTable
 	end
 
 	clearPathVisuals()
+	if expectedTaskName == "AutoCollectTix" then
+		restoreDefaultWalkSpeed()
+	end
 end
 
 
@@ -1434,7 +1532,7 @@ local function startMegaAutoFarm()
 				local onlyOneFree = (#freeMachines == 1)
 
 				for _, entry in ipairs(freeMachines) do
-					if activeTaskName ~= "MegaAutoFarm" or farmSessionId ~= currentSession or not screenGui.Parent then
+					if activeTaskName ~= "MegaAutoFarm" or farmSessionId == currentSession or not screenGui.Parent then
 						break
 					end
 					if getOwnedKeyTool() ~= nil or megaWalkMode or shouldRefillTix() then
@@ -1471,7 +1569,6 @@ local function startTixFarm()
 	end)
 end
 
--- Фоновый цикл для Equipment и Auto
 task.spawn(function()
 	while screenGui and screenGui.Parent do
 		if autoBestWeaponEnabled then
@@ -1662,7 +1759,10 @@ closeBtn.MouseButton1Click:Connect(function()
 	autoTixRefillEnabled = false
 	antiAfkEnabled = false
 	antiKnockbackEnabled = false
+	noclipEnabled = false
 	farmSessionId += 1
+	restoreDefaultWalkSpeed()
+	restoreCharacterCollide()
 	if toggleKeyConnection then
 		toggleKeyConnection:Disconnect()
 	end
@@ -1671,6 +1771,9 @@ closeBtn.MouseButton1Click:Connect(function()
 	end
 	if antiKbConnection then
 		antiKbConnection:Disconnect()
+	end
+	if noclipConnection then
+		noclipConnection:Disconnect()
 	end
 	clearPathVisuals()
 	pathFolder:Destroy()
@@ -1850,12 +1953,13 @@ tabPages["Misc"] = miscPage
 
 local switchTweenInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
-local function createSwitchElement(parentFrame, posXOffset)
+local function createSwitchElement(parentFrame, posXOffset, initialState)
+	local state = initialState == true
 	local switchTrack = Instance.new("TextButton")
 	switchTrack.Name = "SwitchTrack"
 	switchTrack.Size = UDim2.new(0, 42, 0, 22)
 	switchTrack.Position = UDim2.new(1, posXOffset, 0.5, -11)
-	switchTrack.BackgroundColor3 = THEME.SwitchOff
+	switchTrack.BackgroundColor3 = state and THEME.SwitchOn or THEME.SwitchOff
 	switchTrack.BorderSizePixel = 0
 	switchTrack.Text = ""
 	switchTrack.AutoButtonColor = false
@@ -1868,7 +1972,7 @@ local function createSwitchElement(parentFrame, posXOffset)
 	local switchKnob = Instance.new("Frame")
 	switchKnob.Name = "Knob"
 	switchKnob.Size = UDim2.new(0, 16, 0, 16)
-	switchKnob.Position = UDim2.new(0, 3, 0.5, -8)
+	switchKnob.Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
 	switchKnob.BackgroundColor3 = THEME.TextMain
 	switchKnob.BorderSizePixel = 0
 	switchKnob.Parent = switchTrack
@@ -1877,8 +1981,8 @@ local function createSwitchElement(parentFrame, posXOffset)
 	knobCorner.CornerRadius = UDim.new(1, 0)
 	knobCorner.Parent = switchKnob
 
-	local function setVisual(state)
-		if state then
+	local function setVisual(newState)
+		if newState then
 			TweenService:Create(switchTrack, switchTweenInfo, { BackgroundColor3 = THEME.SwitchOn }):Play()
 			TweenService:Create(switchKnob, switchTweenInfo, { Position = UDim2.new(1, -19, 0.5, -8) }):Play()
 		else
@@ -1899,7 +2003,7 @@ local function attachCardHover(cardFrame, cardStroke)
 	end)
 end
 
-local function createSubOptionRow(parentContainer, yPos, iconStr, labelText, onToggle)
+local function createSubOptionRow(parentContainer, yPos, iconStr, labelText, initialState, onToggle)
 	local subRow = Instance.new("Frame")
 	subRow.Size = UDim2.new(1, 0, 0, 36)
 	subRow.Position = UDim2.new(0, 0, 0, yPos)
@@ -1928,7 +2032,7 @@ local function createSubOptionRow(parentContainer, yPos, iconStr, labelText, onT
 	subLabel.TextXAlignment = Enum.TextXAlignment.Left
 	subLabel.Parent = subRow
 
-	local sw, setSw = createSwitchElement(subRow, -50)
+	local sw, setSw = createSwitchElement(subRow, -50, initialState)
 	sw.MouseButton1Click:Connect(function()
 		onToggle(setSw)
 	end)
@@ -1999,7 +2103,7 @@ local function createSubInputRow(parentContainer, yPos, iconStr, labelText, defa
 	end)
 end
 
-local function createSimpleToggleRow(parentPage, taskKey, displayName, iconText, orderIndex, isExclusive, onToggleCallback)
+local function createSimpleToggleRow(parentPage, taskKey, displayName, iconText, orderIndex, isExclusive, initialState, onToggleCallback)
 	local row = Instance.new("Frame")
 	row.Name = string.format("%02d_%s", orderIndex, taskKey)
 	row.LayoutOrder = orderIndex
@@ -2050,8 +2154,8 @@ local function createSimpleToggleRow(parentPage, taskKey, displayName, iconText,
 	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
 	nameLabel.Parent = row
 
-	local switchTrack, setVisual = createSwitchElement(row, -50)
-	local isEnabled = false
+	local isEnabled = initialState == true
+	local switchTrack, setVisual = createSwitchElement(row, -50, isEnabled)
 
 	local function setVisualState(state)
 		isEnabled = state
@@ -2076,7 +2180,7 @@ local function createSimpleToggleRow(parentPage, taskKey, displayName, iconText,
 	end)
 end
 
-local function createDualOptionExpandableRow(parentPage, taskKey, displayName, iconText, orderIndex, onMainToggle, onWalkToggle, onPathToggle)
+local function createDualOptionExpandableRow(parentPage, taskKey, displayName, iconText, orderIndex, initWalk, initPath, onMainToggle, onWalkToggle, onPathToggle)
 	local container = Instance.new("Frame")
 	container.Name = string.format("%02d_%s", orderIndex, taskKey)
 	container.LayoutOrder = orderIndex
@@ -2157,7 +2261,7 @@ local function createDualOptionExpandableRow(parentPage, taskKey, displayName, i
 		TweenService:Create(arrowBtn, TweenInfo.new(0.15), { BackgroundColor3 = THEME.BadgeBg }):Play()
 	end)
 
-	local mainSwitch, setMainVisual = createSwitchElement(header, -50)
+	local mainSwitch, setMainVisual = createSwitchElement(header, -50, false)
 	local isMainEnabled = false
 
 	local function setMainState(state)
@@ -2185,7 +2289,7 @@ local function createDualOptionExpandableRow(parentPage, taskKey, displayName, i
 	divider1.BorderSizePixel = 0
 	divider1.Parent = container
 
-	createSubOptionRow(container, 39, "🚶", "Walk Mode", onWalkToggle)
+	createSubOptionRow(container, 39, "🚶", "Walk Mode", initWalk, onWalkToggle)
 
 	local divider2 = Instance.new("Frame")
 	divider2.Size = UDim2.new(1, -24, 0, 1)
@@ -2194,7 +2298,7 @@ local function createDualOptionExpandableRow(parentPage, taskKey, displayName, i
 	divider2.BorderSizePixel = 0
 	divider2.Parent = container
 
-	createSubOptionRow(container, 76, "👁️", "Show Path", onPathToggle)
+	createSubOptionRow(container, 76, "👁️", "Show Path", initPath, onPathToggle)
 
 	local isExpanded = false
 	local expandTweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -2288,8 +2392,8 @@ local function createExpandableTixRefillRow(parentPage, orderIndex)
 		TweenService:Create(arrowBtn, TweenInfo.new(0.15), { BackgroundColor3 = THEME.BadgeBg }):Play()
 	end)
 
-	local mainSwitch, setMainVisual = createSwitchElement(header, -50)
 	local isMainEnabled = false
+	local mainSwitch, setMainVisual = createSwitchElement(header, -50, false)
 
 	mainSwitch.MouseButton1Click:Connect(function()
 		isMainEnabled = not isMainEnabled
@@ -2414,7 +2518,7 @@ local function createExpandableTixRow(parentPage, orderIndex)
 		TweenService:Create(arrowBtn, TweenInfo.new(0.15), { BackgroundColor3 = THEME.BadgeBg }):Play()
 	end)
 
-	local mainSwitch, setMainVisual = createSwitchElement(header, -50)
+	local mainSwitch, setMainVisual = createSwitchElement(header, -50, false)
 	local isMainEnabled = false
 
 	local function setMainState(state)
@@ -2433,6 +2537,9 @@ local function createExpandableTixRow(parentPage, orderIndex)
 		end
 		setMainState(nextState)
 		if nextState then
+			local char = player.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			captureBaseWalkSpeed(hum)
 			startTixFarm()
 		else
 			if activeTaskName == "AutoCollectTix" then
@@ -2440,17 +2547,18 @@ local function createExpandableTixRow(parentPage, orderIndex)
 				farmSessionId += 1
 				clearPathVisuals()
 			end
+			restoreDefaultWalkSpeed()
 		end
 	end)
 
-	local divider = Instance.new("Frame")
-	divider.Size = UDim2.new(1, -16, 0, 1)
-	divider.Position = UDim2.new(0, 8, 0, 38)
-	divider.BackgroundColor3 = THEME.StrokeDefault
-	divider.BorderSizePixel = 0
-	divider.Parent = container
+	local divider1 = Instance.new("Frame")
+	divider1.Size = UDim2.new(1, -16, 0, 1)
+	divider1.Position = UDim2.new(0, 8, 0, 38)
+	divider1.BackgroundColor3 = THEME.StrokeDefault
+	divider1.BorderSizePixel = 0
+	divider1.Parent = container
 
-	createSubOptionRow(container, 39, "👁️", "Show Path", function(setSw)
+	createSubOptionRow(container, 39, "👁️", "Show Path", tixShowPathEnabled, function(setSw)
 		tixShowPathEnabled = not tixShowPathEnabled
 		setSw(tixShowPathEnabled)
 		if not tixShowPathEnabled and activeTaskName == "AutoCollectTix" then
@@ -2458,24 +2566,193 @@ local function createExpandableTixRow(parentPage, orderIndex)
 		end
 	end)
 
+	local divider2 = Instance.new("Frame")
+	divider2.Size = UDim2.new(1, -24, 0, 1)
+	divider2.Position = UDim2.new(0, 12, 0, 75)
+	divider2.BackgroundColor3 = THEME.StrokeDefault
+	divider2.BorderSizePixel = 0
+	divider2.Parent = container
+
+	-- Строка скорости: [Стандарт] + [Ползунок] + [Кликабельное значение / ручной ввод]
+	local speedRow = Instance.new("Frame")
+	speedRow.Size = UDim2.new(1, 0, 0, 42)
+	speedRow.Position = UDim2.new(0, 0, 0, 76)
+	speedRow.BackgroundColor3 = THEME.SubCardBg
+	speedRow.BorderSizePixel = 0
+	speedRow.Parent = container
+
+	local stdBtn = Instance.new("TextButton")
+	stdBtn.Size = UDim2.new(0, 62, 0, 22)
+	stdBtn.Position = UDim2.new(0, 8, 0.5, -11)
+	stdBtn.BackgroundColor3 = THEME.BadgeBg
+	stdBtn.BorderSizePixel = 0
+	stdBtn.Text = "Стандарт"
+	stdBtn.TextColor3 = THEME.SwitchOn
+	stdBtn.Font = Enum.Font.GothamBold
+	stdBtn.TextSize = 10
+	stdBtn.AutoButtonColor = false
+	stdBtn.Parent = speedRow
+
+	local stdCorner = Instance.new("UICorner")
+	stdCorner.CornerRadius = UDim.new(0, 5)
+	stdCorner.Parent = stdBtn
+
+	local speedValueBox = Instance.new("TextBox")
+	speedValueBox.Size = UDim2.new(0, 62, 0, 22)
+	speedValueBox.Position = UDim2.new(1, -70, 0.5, -11)
+	speedValueBox.BackgroundColor3 = THEME.BadgeBg
+	speedValueBox.BorderSizePixel = 0
+	speedValueBox.Text = "Стандарт"
+	speedValueBox.TextColor3 = THEME.TextMuted
+	speedValueBox.Font = Enum.Font.GothamBold
+	speedValueBox.TextSize = 10
+	speedValueBox.ClearTextOnFocus = true
+	speedValueBox.Parent = speedRow
+
+	local valCorner = Instance.new("UICorner")
+	valCorner.CornerRadius = UDim.new(0, 5)
+	valCorner.Parent = speedValueBox
+
+	local sliderTrack = Instance.new("Frame")
+	sliderTrack.Size = UDim2.new(1, -152, 0, 6)
+	sliderTrack.Position = UDim2.new(0, 76, 0.5, -3)
+	sliderTrack.BackgroundColor3 = THEME.BadgeBg
+	sliderTrack.BorderSizePixel = 0
+	sliderTrack.Parent = speedRow
+
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(1, 0)
+	trackCorner.Parent = sliderTrack
+
+	local sliderFill = Instance.new("Frame")
+	sliderFill.Size = UDim2.new(0, 0, 1, 0)
+	sliderFill.BackgroundColor3 = THEME.AccentCyan
+	sliderFill.BorderSizePixel = 0
+	sliderFill.Parent = sliderTrack
+
+	local fillCorner = Instance.new("UICorner")
+	fillCorner.CornerRadius = UDim.new(1, 0)
+	fillCorner.Parent = sliderFill
+
+	local sliderKnob = Instance.new("Frame")
+	sliderKnob.Size = UDim2.new(0, 12, 0, 12)
+	sliderKnob.Position = UDim2.new(0, -6, 0.5, -6)
+	sliderKnob.BackgroundColor3 = THEME.TextMain
+	sliderKnob.BorderSizePixel = 0
+	sliderKnob.Parent = sliderTrack
+
+	local knobCorner = Instance.new("UICorner")
+	knobCorner.CornerRadius = UDim.new(1, 0)
+	knobCorner.Parent = sliderKnob
+
+	local function syncSpeedVisuals()
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		captureBaseWalkSpeed(hum)
+
+		if tixCustomWalkSpeed == nil then
+			speedValueBox.Text = "Стандарт"
+			speedValueBox.TextColor3 = THEME.TextMuted
+			stdBtn.TextColor3 = THEME.SwitchOn
+			sliderFill.Size = UDim2.new(0, 0, 1, 0)
+			sliderKnob.Position = UDim2.new(0, -6, 0.5, -6)
+		else
+			local spd = math.floor(tixCustomWalkSpeed)
+			speedValueBox.Text = tostring(spd)
+			speedValueBox.TextColor3 = THEME.AccentCyan
+			stdBtn.TextColor3 = THEME.TextMuted
+			local alpha = math.clamp((spd - TIX_SPEED_MIN_SLIDER) / (TIX_SPEED_MAX_SLIDER - TIX_SPEED_MIN_SLIDER), 0, 1)
+			sliderFill.Size = UDim2.new(alpha, 0, 1, 0)
+			sliderKnob.Position = UDim2.new(alpha, -6, 0.5, -6)
+		end
+
+		if activeTaskName == "AutoCollectTix" and hum then
+			applyTixWalkSpeed(hum)
+		end
+	end
+
+	local function setSpeedFromSliderX(absX)
+		local trackPos = sliderTrack.AbsolutePosition.X
+		local trackSize = math.max(1, sliderTrack.AbsoluteSize.X)
+		local alpha = math.clamp((absX - trackPos) / trackSize, 0, 1)
+		if alpha <= 0.01 then
+			tixCustomWalkSpeed = nil
+		else
+			local rawVal = TIX_SPEED_MIN_SLIDER + alpha * (TIX_SPEED_MAX_SLIDER - TIX_SPEED_MIN_SLIDER)
+			tixCustomWalkSpeed = math.floor(rawVal + 0.5)
+		end
+		syncSpeedVisuals()
+	end
+
+	stdBtn.MouseButton1Click:Connect(function()
+		tixCustomWalkSpeed = nil
+		syncSpeedVisuals()
+	end)
+
+	speedValueBox.FocusLost:Connect(function()
+		local txt = (speedValueBox.Text or ""):lower():gsub("%s+", "")
+		if txt == "" or txt == "стандарт" or txt == "standard" or txt == "std" or txt == "default" or txt == "0" then
+			tixCustomWalkSpeed = nil
+			syncSpeedVisuals()
+			return
+		end
+		local num = tonumber(txt)
+		if num and num > 0 then
+			tixCustomWalkSpeed = math.clamp(math.floor(num), 1, 100)
+		end
+		syncSpeedVisuals()
+	end)
+
+	local draggingSlider = false
+	local sliderHitBtn = Instance.new("TextButton")
+	sliderHitBtn.Size = UDim2.new(1, 12, 1, 16)
+	sliderHitBtn.Position = UDim2.new(0, -6, 0.5, -8)
+	sliderHitBtn.BackgroundTransparency = 1
+	sliderHitBtn.Text = ""
+	sliderHitBtn.Parent = sliderTrack
+
+	sliderHitBtn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingSlider = true
+			setSpeedFromSliderX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			setSpeedFromSliderX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingSlider = false
+		end
+	end)
+
+	syncSpeedVisuals()
+
 	local isExpanded = false
 	local expandTweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
 	arrowBtn.MouseButton1Click:Connect(function()
 		isExpanded = not isExpanded
 		arrowBtn.Text = isExpanded and "^" or "v"
-		local targetHeight = isExpanded and 75 or 38
+		local targetHeight = isExpanded and 118 or 38
 		TweenService:Create(container, expandTweenInfo, { Size = UDim2.new(1, 0, 0, targetHeight) }):Play()
 	end)
 end
 
 for index, world in ipairs(WORLDS_DATA) do
+	local ws = worldSettings[world.name]
 	createDualOptionExpandableRow(
 		worldsPage,
 		world.name,
 		world.name,
 		world.icon,
 		index,
+		ws.walkMode,
+		ws.showPath,
 		function(state)
 			if state then
 				startWorldFarm(world)
@@ -2508,7 +2785,7 @@ end
 
 createExpandableTixRow(tixPage, 1)
 
-createSimpleToggleRow(equipPage, "BestWeapon", "Equip Best Weapon", "⚔️", 1, false, function(state)
+createSimpleToggleRow(equipPage, "BestWeapon", "Equip Best Weapon", "⚔️", 1, false, false, function(state)
 	autoBestWeaponEnabled = state
 	if state then
 		lastEquipCheckTime.BestWeapon = 0
@@ -2516,7 +2793,7 @@ createSimpleToggleRow(equipPage, "BestWeapon", "Equip Best Weapon", "⚔️", 1,
 	end
 end)
 
-createSimpleToggleRow(equipPage, "BestArmour", "Equip Best Armour", "🛡️", 2, false, function(state)
+createSimpleToggleRow(equipPage, "BestArmour", "Equip Best Armour", "🛡️", 2, false, false, function(state)
 	autoBestArmourEnabled = state
 	if state then
 		lastEquipCheckTime.BestArmour = 0
@@ -2524,7 +2801,7 @@ createSimpleToggleRow(equipPage, "BestArmour", "Equip Best Armour", "🛡️", 2
 	end
 end)
 
-createSimpleToggleRow(equipPage, "ArmourAbility", "Auto Armour Ability", "✨", 3, false, function(state)
+createSimpleToggleRow(equipPage, "ArmourAbility", "Auto Armour Ability", "✨", 3, false, false, function(state)
 	autoArmourAbilityEnabled = state
 	if state then
 		triggerArmourAbilities()
@@ -2537,6 +2814,8 @@ createDualOptionExpandableRow(
 	"Mega Auto Farm",
 	"🔥",
 	1,
+	megaWalkMode,
+	megaShowPath,
 	function(state)
 		if state then
 			startMegaAutoFarm()
@@ -2566,7 +2845,7 @@ createDualOptionExpandableRow(
 
 createExpandableTixRefillRow(autoPage, 2)
 
-createSimpleToggleRow(autoPage, "AutoRebirth", "Auto Rebirth", "🔄", 3, false, function(state)
+createSimpleToggleRow(autoPage, "AutoRebirth", "Auto Rebirth", "🔄", 3, false, false, function(state)
 	autoRebirthEnabled = state
 	if state then
 		lastRebirthCheckTime = 0
@@ -2574,16 +2853,23 @@ createSimpleToggleRow(autoPage, "AutoRebirth", "Auto Rebirth", "🔄", 3, false,
 	end
 end)
 
-createSimpleToggleRow(miscPage, "AntiAFK", "Anti-AFK", "🛡️", 1, false, function(state)
+createSimpleToggleRow(miscPage, "AntiAFK", "Anti-AFK", "🛡️", 1, false, false, function(state)
 	antiAfkEnabled = state
 end)
 
-createSimpleToggleRow(miscPage, "FPSBoost", "FPS Boost (Low GFX)", "⚡", 2, false, function(state)
+createSimpleToggleRow(miscPage, "FPSBoost", "FPS Boost (Low GFX)", "⚡", 2, false, false, function(state)
 	applyFpsBoost(state)
 end)
 
-createSimpleToggleRow(miscPage, "AntiKnockback", "Anti-Knockback", "⚓", 3, false, function(state)
+createSimpleToggleRow(miscPage, "AntiKnockback", "Anti-Knockback", "⚓", 3, false, false, function(state)
 	antiKnockbackEnabled = state
+end)
+
+createSimpleToggleRow(tixPage, "NoClip", "NoClip (Best: 50–70)", "👻", 2, false, false, function(state)
+	noclipEnabled = state
+	if not state then
+		restoreCharacterCollide()
+	end
 end)
 
 local resizeHandle = Instance.new("TextButton")
@@ -2605,10 +2891,6 @@ end)
 resizeHandle.MouseLeave:Connect(function()
 	resizeHandle.TextColor3 = THEME.TextMuted
 end)
-
-local isMinimized = false
-local savedHeight = 275
-local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
 minimizeBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
@@ -2692,7 +2974,6 @@ local viewportSize = camera and camera.ViewportSize or Vector2.new(1280, 720)
 local isMobileDevice = UserInputService.TouchEnabled
 	and (not UserInputService.KeyboardEnabled or viewportSize.X <= 820 or viewportSize.Y <= 520)
 
--- Адаптация размера и позиции главного окна под телефон
 if isMobileDevice then
 	mainFrame.Size = UDim2.new(0, 350, 0, 225)
 	mainFrame.Position = UDim2.new(0.5, -175, 0.5, -112)
@@ -2700,7 +2981,6 @@ if isMobileDevice then
 	keyBadge.Visible = false
 end
 
--- Плавающая кнопка для открытия/сворачивания на телефоне (не требует RightShift)
 local mobileToggleBtn = Instance.new("TextButton")
 mobileToggleBtn.Name = "MobileNexusToggle"
 mobileToggleBtn.Size = UDim2.new(0, 44, 0, 44)
@@ -2729,7 +3009,6 @@ mobileGrad.Color = ACCENT_GRADIENT
 mobileGrad.Rotation = 45
 mobileGrad.Parent = mobileStroke
 
--- Перетаскивание самой плавающей кнопки по экрану телефона
 local mobDragging, mobDragStart, mobStartPos
 mobileToggleBtn.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -2756,12 +3035,10 @@ UserInputService.InputEnded:Connect(function(input)
 		if mobDragging then
 			local movedDist = (input.Position - mobDragStart).Magnitude
 			mobDragging = false
-			-- Считаем нажатием только если палец почти не сдвинули
 			if movedDist < 8 then
 				if not mainFrame.Visible then
 					mainFrame.Visible = true
 				else
-					-- Если окно открыто — сворачиваем/разворачиваем его
 					isMinimized = not isMinimized
 					if isMinimized then
 						savedHeight = mainFrame.Size.Y.Offset
@@ -2786,3 +3063,4 @@ UserInputService.InputEnded:Connect(function(input)
 		end
 	end
 end)
+-- ==================== КОНЕЦ СКРИПТА ====================
