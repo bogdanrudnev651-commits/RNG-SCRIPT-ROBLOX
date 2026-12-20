@@ -1532,7 +1532,7 @@ local function startMegaAutoFarm()
 				local onlyOneFree = (#freeMachines == 1)
 
 				for _, entry in ipairs(freeMachines) do
-					if activeTaskName ~= "MegaAutoFarm" or farmSessionId == currentSession or not screenGui.Parent then
+					if activeTaskName ~= "MegaAutoFarm" or farmSessionId ~= currentSession or not screenGui.Parent then
 						break
 					end
 					if getOwnedKeyTool() ~= nil or megaWalkMode or shouldRefillTix() then
@@ -2573,13 +2573,25 @@ local function createExpandableTixRow(parentPage, orderIndex)
 	divider2.BorderSizePixel = 0
 	divider2.Parent = container
 
-	-- Строка скорости: [Стандарт] + [Ползунок] + [Кликабельное значение / ручной ввод]
+	-- Строка скорости: [Стандарт] + [Ползунок + Rec: 50–70] + [Кликабельное значение / ручной ввод]
 	local speedRow = Instance.new("Frame")
-	speedRow.Size = UDim2.new(1, 0, 0, 42)
+	speedRow.Size = UDim2.new(1, 0, 0, 46)
 	speedRow.Position = UDim2.new(0, 0, 0, 76)
 	speedRow.BackgroundColor3 = THEME.SubCardBg
 	speedRow.BorderSizePixel = 0
 	speedRow.Parent = container
+
+	local recHintLabel = Instance.new("TextLabel")
+	recHintLabel.Name = "RecSpeedHint"
+	recHintLabel.Size = UDim2.new(1, -152, 0, 12)
+	recHintLabel.Position = UDim2.new(0, 76, 1, -14)
+	recHintLabel.BackgroundTransparency = 1
+	recHintLabel.Text = "Rec: 50–70"
+	recHintLabel.TextColor3 = THEME.TextMuted
+	recHintLabel.Font = Enum.Font.GothamMedium
+	recHintLabel.TextSize = 9
+	recHintLabel.TextXAlignment = Enum.TextXAlignment.Center
+	recHintLabel.Parent = speedRow
 
 	local stdBtn = Instance.new("TextButton")
 	stdBtn.Size = UDim2.new(0, 62, 0, 22)
@@ -2615,7 +2627,7 @@ local function createExpandableTixRow(parentPage, orderIndex)
 
 	local sliderTrack = Instance.new("Frame")
 	sliderTrack.Size = UDim2.new(1, -152, 0, 6)
-	sliderTrack.Position = UDim2.new(0, 76, 0.5, -3)
+	sliderTrack.Position = UDim2.new(0, 76, 0, 13)
 	sliderTrack.BackgroundColor3 = THEME.BadgeBg
 	sliderTrack.BorderSizePixel = 0
 	sliderTrack.Parent = speedRow
@@ -2738,7 +2750,7 @@ local function createExpandableTixRow(parentPage, orderIndex)
 	arrowBtn.MouseButton1Click:Connect(function()
 		isExpanded = not isExpanded
 		arrowBtn.Text = isExpanded and "^" or "v"
-		local targetHeight = isExpanded and 118 or 38
+		local targetHeight = isExpanded and 122 or 38
 		TweenService:Create(container, expandTweenInfo, { Size = UDim2.new(1, 0, 0, targetHeight) }):Play()
 	end)
 end
